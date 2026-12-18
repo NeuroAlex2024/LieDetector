@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lie Detector</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101313;color:#eef2ee;font:16px Arial,sans-serif;--mint:#b6fa89;--line:#343c39}
+main{width:min(920px,92%);margin:auto}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{height:92px;border-bottom:1px solid var(--line);font-size:21px;letter-spacing:-.7px}b i{color:var(--mint);font-style:normal}
+small,footer,label,#status{font:12px monospace;letter-spacing:1.2px;text-transform:uppercase;color:#acb8b2}
+section{padding:clamp(38px,8vh,94px) 0 42px}#status{color:var(--mint)}h1{font-size:clamp(32px,5vw,62px);letter-spacing:-.045em;line-height:1.06;font-weight:500;max-width:850px;margin:24px 0}
+p{color:#adb7b2;line-height:1.55;max-width:680px}textarea,button{font:inherit;border:0;border-radius:9px;padding:18px}
+textarea{display:block;width:100%;margin:12px 0 20px;resize:vertical;background:#1a1f1e;color:white;border:1px solid var(--line);font-size:20px;line-height:1.4}
+button{cursor:pointer;background:var(--mint);color:#132010;font-weight:600;min-width:190px}
+button:disabled{opacity:.5;cursor:wait}button:hover:not(:disabled){filter:brightness(1.09)}
+#stop{background:transparent;color:#bec6c1;min-width:0}canvas{width:100%;height:100px;display:block;margin:20px 0}
+footer{padding:22px 0;border-top:1px solid var(--line);line-height:1.6}#score{font:26px monospace;color:var(--mint)}#error{color:#ff9e86;overflow-wrap:anywhere}
+[hidden]{display:none!important}.bar{height:4px;background:var(--line);margin:14px 0 24px}#fill{height:100%;background:var(--mint);transition:width .6s}
+</style>
+<main>
+<header><b><i>∿</i> Lie Detector</b><small>GPT-6.3 Astra</small></header>
+<section>
+<div id="status">Три вопроса · один раунд</div>
+<h1 id="title">Сможете обмануть ИИ?</h1>
+<div id="setup">
+<p>Расскажите правду или придумайте историю. Руслан задаст три вопроса, а Astra попробует угадать ваш замысел.</p>
+<canvas id="wave"></canvas>
+<label for="topic">Тема разговора</label>
+<textarea id="topic" rows="2" maxlength="240" placeholder="Например, моё самое странное путешествие"></textarea>
+<p>Нажимая «Начать», вы соглашаетесь отправить тему и голосовые ответы в OpenAI через Codex. Запись включается кнопкой. Участвуйте только по собственному желанию.</p>
+</div>
+<div id="live" hidden>
+<div id="graph"></div>
+<div class="row"><small>Индекс подозрения</small><span id="score">—</span></div>
+<div class="bar"><div id="fill"></div></div>
+<p id="hint"></p>
+</div>
+<p id="error" role="alert"></p>
+<div class="row"><button id="action">Начать →</button><button id="stop" hidden>Завершить</button></div>
+</section>
+<footer><span>Lie Detector / 01</span><span>Игровая оценка, не вероятность лжи</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), btn=$('action'), wave=$('wave'), c=wave.getContext('2d')
+let state='start', ctx,stream,source,processor,analyser,frames=[],length=0,player,revision=0
+function draw(t){
+ const w=wave.width=wave.clientWidth*2,h=wave.height=200
+ const data=new Uint8Array(128)
+ analyser?.getByteFrequencyData(data)
+ for(let i=0;i<w;i+=9){
+  const n=i/w, a=state==='record'?data[Math.floor(n*100)]/255:
+    (.08+.85*Math.exp(-((n-.5)**2)*28))*(.2+.65*Math.sin(i*.071+t*.001)**2)*(.6+.4*Math.sin(i*.21+t*.002))
+  c.fillStyle=state==='record'?'#ff957c':'#b6fa89'
+  c.fillRect(i,100-a*95,3,Math.max(3,190*a))
+ }
+ requestAnimationFrame(draw)
+}
+requestAnimationFrame(draw)
+function mode(s,label){state=s;btn.textContent=label;btn.disabled=s==='wait'}
+function release(){
+ processor?.disconnect();source?.disconnect();stream?.getTracks().forEach(t=>t.stop())
+ stream=processor=source=analyser=null
+}
+function cleanup(){
+ release();player?.stop();player=null;ctx?.close();ctx=null;frames=[];length=0
+}
+async function post(path,body){
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Session':'__TOKEN__'},body,keepalive:path==='stop'})
+ const d=await r.json();if(d.error)throw Error(d.error);return d
+}
+function home(message=''){
+ revision++;cleanup();post('stop','').catch(()=>{})
+ $('setup').hidden=false;$('live').hidden=$('stop').hidden=true
+ $('setup').insertBefore(wave,$('setup').querySelector('label'))
+ $('status').textContent='Три вопроса · один раунд';$('title').textContent='Сможете обмануть ИИ?'
+ $('error').textContent=message;mode('start','Начать →')
+}
+$('stop').onclick=()=>home()
+addEventListener('pagehide',()=>{if(state!=='start'){cleanup();post('stop','').catch(()=>{})}})
+function wav(){
+ const b=new ArrayBuffer(44+length*2),v=new DataView(b)
+ function str(i,s){for(let j=0;j<s.length;j++)v.setUint8(i+j,s.charCodeAt(j))}
+ function u(i,x){v.setUint32(i,x,true)}
+ str(0,'RIFF');u(4,36+length*2);str(8,'WAVEfmt ');u(16,16);u(20,65537);u(24,24000);u(28,48000);u(32,1048578);str(36,'data');u(40,length*2)
+ let i=44,peak=0
+ for(const block of frames)for(const x of block){peak=Math.max(peak,Math.abs(x));v.setInt16(i,Math.max(-1,Math.min(1,x))*32767,true);i+=2}
+ frames=[];length=0
+ return peak>.003?b:null
+}
+async function question(path,body,id){
+ mode('wait','Astra думает…');$('hint').textContent='Микрофон выключен'
+ const d=await post(path,body);if(revision!==id)return
+ $('title').textContent=d.text;$('status').textContent=d.step===4?'Игровой вердикт':'Вопрос 0'+d.step+' / 03'
+ $('score').textContent=d.step===1?'—':d.score+' / 100';$('fill').style.width=(d.step===1?0:d.score)+'%'
+ const buffer=await ctx.decodeAudioData(Uint8Array.from(atob(d.audio),a=>a.charCodeAt(0)).buffer)
+ if(revision!==id)return
+ player=ctx.createBufferSource();player.buffer=buffer;player.connect(ctx.destination)
+ mode('wait','Руслан говорит…')
+ player.onended=()=>{
+  if(revision!==id)return
+  if(d.step===4){mode('end','Новый раунд');$('hint').textContent='А как было на самом деле? Раскройте ответ друзьям.';$('stop').hidden=true}
+  else{mode('ready','Записать ответ');$('hint').textContent='До 45 секунд. Нажмите ещё раз, чтобы отправить.'}
+ }
+ player.start()
+}
+btn.onclick=async()=>{
+ const id=revision
+ try{
+  $('error').textContent=''
+  if(state==='end')return home()
+  if(state==='start'){
+   const topic=$('topic').value.trim()
+   if(!topic){$('topic').focus();$('error').textContent='Введите тему разговора.';return}
+   mode('wait','Подключение…');ctx=new AudioContext({sampleRate:24000});await ctx.resume()
+   const check=await navigator.mediaDevices.getUserMedia({audio:true});check.getTracks().forEach(t=>t.stop())
+   $('setup').hidden=true;$('live').hidden=$('stop').hidden=false;$('graph').append(wave)
+   $('status').textContent='Подключение';$('title').textContent='Готовлю вопросы…';$('score').textContent='—';$('fill').style.width='0%'
+   await question('start',topic,id)
+  }else if(state==='ready'){
+   mode('wait','Микрофон…');await ctx.resume()
+   const mic=await navigator.mediaDevices.getUserMedia({audio:true})
+   if(id!==revision){mic.getTracks().forEach(t=>t.stop());return}
+   stream=mic;source=ctx.createMediaStreamSource(stream);analyser=ctx.createAnalyser();analyser.fftSize=256
+   processor=ctx.createScriptProcessor(4096,1,1);source.connect(analyser);source.connect(processor);processor.connect(ctx.destination)
+   mode('record','Отправить ответ')
+   processor.onaudioprocess=e=>{
+    if(state!=='record'||revision!==id)return
+    const block=e.inputBuffer.getChannelData(0).slice()
+    frames.push(block);length+=block.length;$('hint').textContent='● Запись   '+Math.floor(length/24000)+' / 45 с'
+    if(length>=45*24000)btn.click()
+   }
+  }else if(state==='record'){
+   release();const audio=wav()
+   if(!audio||audio.byteLength<12044){mode('ready','Записать ответ');$('hint').textContent='Не слышно ответа. Повторите запись.';return}
+   await question('answer',audio,id)
+  }
+ }catch(e){if(id===revision)home(e.name==='NotAllowedError'?'Разрешите доступ к микрофону в браузере и настройках системы.':e.message)}
+}
+</script>
+</html>
